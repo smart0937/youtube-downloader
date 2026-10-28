@@ -1,11 +1,11 @@
 ---
 name: youtube-downloader
-description: '依照使用者偏好下載 YouTube 影片及字幕（預設 720p, 存至 F:\\Download\\YouTube）。'
+description: '依照使用者偏好下載 YouTube、Facebook、Instagram 等平台影片及字幕（預設 720p, 存至 F:\\Download\\YouTube）。'}
 version: 1.2.0
 created_by: agent
 ---
 
-# YouTube Downloader (YouTube 下載器)
+# Multi-Platform Video Downloader (YouTube / Facebook / Instagram 下載器)
 
 ## 適用場景
 當使用者請求下載 YouTube、Facebook、Instagram 等平台影片或音訊時使用此技能。
@@ -29,9 +29,15 @@ created_by: agent
   ```python
   import yt_dlp
   ydl_opts = {
-      'format': 'bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720][ext=mp4]/best',
+      'format': 'bestvideo[width=720]+bestaudio/bestvideo[height=720]+bestaudio/best',
       'outtmpl': '/mnt/f/Download/YouTube/%(title)s [%(id)s].%(ext)s',
-      # 其他參數如字幕設定...
+      'merge_output_format': 'mp4',
+      'postprocessors': [{
+          'key': 'FFmpegVideoConvertor',
+          'preferedformat': 'mp4',
+      }],
+      'writesubtitles': False,
+      'writeautomaticsubs': False,
   }
   with yt_dlp.YoutubeDL(ydl_opts) as ydl:
       ydl.download([url])
@@ -52,7 +58,16 @@ created_by: agent
 ### 4. 字幕處理
 - **參數**: `writesubtitles: True`, `writeautomaticsubs: True`, `subtitleslangs: ['zh-Hant', 'zh-Hans', 'en']`, `postprocessors` 加入 `srt` 轉換。
 
-### 5. 背景執行與截取
+### 5. 多語言音軌確認（防呆）⚠️
+若用戶要求特定語言發音（如「中文發音」），**禁止憑格式編號猜測**，必須執行以下確認流程：
+
+1. **下載前先列出所有格式**：執行 `yt-dlp --list-formats <url>`，列出所有可用的音軌格式。
+2. **篩選目標語言**：在輸出中尋找包含目標語言標籤（如 `[zh-Hant]`、`[zh-Hans]`、`[en-US]`）的音軌格式 ID。
+3. **明確指定格式 ID**：下載時直接使用確認過的格式 ID（例如 `140-2` 對應 `[zh-Hant] Chinese (Traditional) original medium`），而非使用 `bestaudio` 或模糊的格式編號。
+4. **下載後用 ffprobe 驗證**：執行 `ffprobe -select_streams a:0 -show_entries stream=language,title <file>`，確認實際音軌的 `language` 欄位符合用戶要求（如 `zho`、`chi`、`zh-Hant`）。
+5. **若發現不符**：刪除錯誤檔案，重新以正確格式 ID 下載。
+
+### 6. 背景執行與截取
 - **非阻塞**: 長時間下載任務應在 `execute_code` 中合理處理或配合 `terminal(background=True)`（僅限非攔截路徑）。
 - **片段截取**: 採取 `/tmp/` 暫存 $\rightarrow$ `ffmpeg` 截取 $\rightarrow$ `rm` 刪除暫存之閉環流程。
 
@@ -63,9 +78,53 @@ created_by: agent
   - **終極方案**: 請使用者提供 **Direct URL** (透過 F12 Network 獲取)，Agent 使用 `curl` 下載。
 - **Gateway Blocked/Crash**: 絕對禁止調用 `~/.local/bin/yt-dlp` 二進制檔，必須使用 `import yt_dlp` 模組化調用。
 
+## 交付：Windows 檔案總管超連結 (file:///)
+
+下載完成後，需提供能直接打開檔案所在目錄的 Windows 檔案總管超連結。
+
+- **資料夾連結**: `file:///F:/Download/YouTube/`
+- **直接開啟檔案**: `file:///F:/Download/YouTube/<檔名>`
+
+### 路徑編碼規則
+
+Windows `file:///` URL 中的特殊字元必須 percent-encode，否則連結無效：
+
+| 字元 | 編碼 |
+|------|------|
+| `#` | `%23` |
+| `[` | `%5B` |
+| `]` | `%5D` |
+| 空格 | `%20` |
+| `&` | `%26` |
+
+**範例**: `/mnt/f/Download/YouTube/沒有反應#搞笑短片#funny [SREbJH_Zoqg].mp4`
+→ `file:///F:/Download/YouTube/沒有反應%23搞笑短片%23funny%20%5BSREbJH_Zoqg%5D.mp4`
+
+## LINE 相容視訊轉碼
+
+LINE 行動版不支援 MP4 容器內的 AV1 視訊或 Opus 音訊。若下載後的檔案無法在 LINE 播放，需轉碼為 LINE 相容格式。
+
+### 轉碼命令 (ffmpeg)
+
+```bash
+ffmpeg -y -i <輸入檔> \
+  -c:v libx264 -pix_fmt yuv420p -crf 23 \
+  -c:a aac -b:a 128k \
+  -movflags +faststart \
+  <輸出檔>
+```
+
+- `-c:v libx264`: H.264 視訊編碼 (LINE 相容)
+- `-pix_fmt yuv420p`: 像素格式 (必要，否則某些播放器無法顯示)
+- `-crf 23`: 視訊品質 (預設，可調整)
+- `-c:a aac -b:a 128k`: AAC 音訊編碼 (LINE 相容，取代 Opus)
+- `-movflags +faststart`: 將 moov atom 移至檔案開頭，支援邊下載邊播放 / 行動端快速啟動
+
 ## 執行流程 (Workflow)
-1. **解析請求**: 確認 URL、解析度、路徑、字幕需求。
+1. **解析請求**: 確認 URL、解析度、路徑、字幕需求、語言需求（如「中文發音」）。
 2. **準備環境**: `mkdir -p [OUTPUT_PATH]`。
-3. **模組化下載**: 使用 `execute_code` 實作 `yt_dlp.YoutubeDL` 下載邏輯。
-4. **後處理**: 若需轉碼或翻譯，執行對應的 `ffmpeg` 或 LLM 流程。
-5. **交付**: 通知最終檔案路徑。
+3. **列出格式並確認音軌語言**：若用戶有語言要求，先執行 `yt-dlp --list-formats <url>`，篩選出目標語言（如 `[zh-Hant]`）對應的格式 ID，禁止憑印象猜編號。
+4. **模組化下載**: 使用 `execute_code` 實作 `yt_dlp.YoutubeDL` 下載邏輯，明確指定確認過的視訊與音訊格式 ID。
+5. **驗證音軌**：下載後用 `ffprobe` 檢查音軌的 `language` 欄位是否符合要求；若不符，刪除並重新下載正確格式。
+6. **後處理**: 若需轉碼或翻譯，執行對應的 `ffmpeg` 或 LLM 流程。
+7. **交付**: 通知最終檔案路徑。
