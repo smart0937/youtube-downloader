@@ -25,7 +25,7 @@
 
 ---
 
-## 🛠️ 技術實作 (v1.2.0)
+## 🛠️ 技術實作 (v1.3.0)
 
 ### 核心實作：Python API 模式
 
@@ -43,6 +43,61 @@
 5. **驗證音軌**：下載後用 `ffprobe` 檢查音軌的 `language` 欄位是否符合要求；若不符，刪除並重新下載正確格式。
 6. **後處理**：若需轉碼或翻譯，執行對應的 `ffmpeg` 流程。
 7. **交付**：通知最終檔案路徑並提供 Windows 檔案總管超連結。
+
+### ⏱️ 長視頻區間截取 (Segment Extraction from Long Videos)
+
+針對長視頻（如 YouTube 直播、長片），不需要下載整個檔案，只需截取指定時間區間即可。
+
+#### 步驟 1：獲取直接串流 URL（不下載整檔）
+
+使用 `yt_dlp.YoutubeDL` 設定 `download=False`，取得視訊與音訊的直接串流 URL。
+
+```python
+import yt_dlp
+
+yurl = 'https://youtu.be/3Pcorb3CoPo'
+ydl_opts = {'quiet': True, 'no_warnings': True}
+with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+    info = ydl.extract_info(yurl, download=False)
+
+video_url = None
+audio_url = None
+for f in info.get('formats', []):
+    if f.get('vcodec') != 'none' and f.get('height') == 720 and video_url is None:
+        video_url = f.get('url')
+    if f.get('acodec') != 'none' and audio_url is None:
+        audio_url = f.get('url')
+```
+
+#### 步驟 2：立即使用直鏈（過期快）
+
+YouTube 的 `googlevideo.com` 直鏈包含 `expire` 時間，獲取後必須立刻用 `ffmpeg`，不能久置。若音訊直鏈回 `403 Forbidden`，改用 `yt_dlp` 帶 HTTP headers 下載音訊檔案（`yt_dlp` 自帶適當 headers/cookies）。
+
+#### 步驟 3：ffmpeg 截取片段（`-ss` 必須放在 `-i` 之前）
+
+`-ss` 參數必須放在 `-i` 之前才能正確 seek，放在之後會導致輸出為空（0 bytes）：
+
+```bash
+ffmpeg -y \
+  -ss <start_seconds> -i <video_url> \
+  -ss <start_seconds> -i <audio_file> \
+  -t <duration_seconds> \
+  -c:v libx264 -pix_fmt yuv420p -crf 23 \
+  -c:a aac -b:a 128k \
+  -movflags +faststart \
+  <output_FILE>
+```
+
+| 位置 | 結果 |
+|------|------|
+| `-ss` 放在 `-i` 之前 | 快速 seek，輸出正確 |
+| `-ss` 放在 `-i` 之後 | 導致輸出為空（0 bytes），錯誤 |
+
+- `-t` 指定輸出時長（結束時間 − 開始時間）。
+
+#### 步驟 4：清理中間檔案
+
+轉碼完成後刪除下載的音訊中間檔，只保留 `*_LINE.mp4` 最終檔案。
 
 ---
 
@@ -101,8 +156,7 @@ Windows `file:///` URL 中的特殊字元必須 percent-encode，否則連結無
 | 空格 | `%20` |
 | `&` | `%26` |
 
-**範例**: `/mnt/f/Download/YouTube/沒有反應#搞笑短片#funny [SREbJH_Zoqg].mp4`  
-→ `file:///F:/Download/YouTube/沒有反應%23搞笑短片%23funny%20%5BSREbJH_Zoqg%5D.mp4`
+**範例**: `/mnt/f/Download/YouTube/沒有反應#搞笑短片#funny [SREbJH_Zoqg].mp4`  → `file:///F:/Download/YouTube/沒有反應%23搞笑短片%23funny%20%5BSREbJH_Zoqg%5D.mp4`
 
 ---
 
@@ -115,6 +169,7 @@ Windows `file:///` URL 中的特殊字元必須 percent-encode，否則連結無
 | **Gateway Blocked/Crash** | 絕對禁止調用 `~/.local/bin/yt-dlp` 二進制檔，必須使用 `import yt_dlp` 模組化調用 |
 | **畫質低於預期** | 系統已配置寬高雙向篩選邏輯，確保橫式與直式影片 (Shorts) 均能穩定獲取 720p 以上畫質 |
 | **音軌語言錯誤** | 依「多語言音軌確認」流程，重新以正確 `[zh-Hant]` 格式 ID 下載 |
+| **音訊直鏈 403 Forbidden** | 改用 `yt_dlp` 帶 HTTP headers 下載音訊檔案（`import yt_dlp` 模組化調用） |
 
 ---
 
@@ -138,8 +193,6 @@ youtube-downloader/
 ├── references/
 │   └── youtube-shorts-resolution.md (Shorts 解析度參考)
 └── .git/                 (Git 版本控制)
-```
-
 ---
 
-*版本：1.2.0 | 最後更新：2026-10-28 | 語言：繁體中文*
+*版本：1.3.0 | 最後更新：2026-12-18 | 語言：繁體中文*
